@@ -37,9 +37,11 @@ The script writes outside the workspace (main worktree, Xcode DerivedData, simul
      osascript -e "tell application \"Terminal\" to do script \"cd '$(git rev-parse --show-toplevel)' && yarn start\""
      ```
      Use the project's own start script.
-3. App: `$S run ios` and/or `$S run android`. Native builds can take minutes: run them in the background if your agent supports it, otherwise use a long timeout (10+ minutes), and wait for completion.
+3. App: `$S run ios` and/or `$S run android`. With simlock installed, each worktree leases its own slim simulator / emulator (renewed on every run); do not run `xcrun simctl` or `adb` against other devices. Native builds can take minutes: run them in the background if your agent supports it, otherwise use a long timeout (10+ minutes), and wait for completion.
    - Report whether the log said `cache hit` or `cache miss`.
    - After changing native code, or if a cached build looks wrong, force a rebuild with `$S build <ios|android>`.
+   - `$S device <ios|android>` prints this worktree's device (UDID / serial) for screenshots or tests. With simlock, Android devices sit on simlock's adb server: use `simlock adb -s <serial>`.
+4. When the user is done with the worktree (or asks to free memory), run `$S release`.
 
 ## Configuration
 
@@ -54,10 +56,18 @@ Set these environment variables when the defaults do not fit:
 | `RNWT_ANDROID_CMD` | `<pm> run android --no-packager` |
 | `RNWT_METRO_PORT` | `8081` |
 | `RNWT_CACHE_DIR` | `~/Library/Caches/rn-worktree-run/<repo>` |
+| `RNWT_DEVICES` | `auto` (simlock when installed) / `simlock` / `local` |
+| `RNWT_IOS_MODEL`, `RNWT_ANDROID_MODEL` | simlock defaults |
+| `RNWT_LEASE_TTL` | `4h` |
+| `RNWT_SLIM` | `1` (slim devices the script starts with simslim / avdslim when installed) |
+| `RNWT_AVDSLIM_ARGS` | `--skip=location` |
+| `RNWT_LEASE_ARGS` | none (e.g. `--mode full`, `--except photos,web` if slim breaks a feature) |
 
 ## Notes
 
-- iOS boots the first available iPhone simulator if none is booted; Android starts the first AVD if no device is connected. Start a specific emulator yourself first when the task needs one.
+- Without simlock (`RNWT_DEVICES=local`), iOS boots the first available iPhone simulator if none is booted and Android starts the first AVD if no device is connected.
+- Newly leased or started Android emulators get `avdslim on` (Google bloat packages disabled, location kept). If a test needs stock services, run `avdslim off <serial>` with `ANDROID_ADB_SERVER_PORT` from the lease.
+- simlock slim mode turns off iOS services such as Siri, Spotlight, iCloud, Photos and web. If a feature under test needs one, pass `RNWT_LEASE_ARGS="--except <name>"` (or `--mode full`) and `$S release` first so the next run leases a fresh device.
 - Native inputs outside the fingerprint (ignored files, Xcode/NDK upgrades) require `build`.
 - The first worktree build still fills ccache. Report actual timings and `ccache -s` hits as facts, not assumptions.
 - On failure, report the real error. If Pods fail right after cloning, `rm -rf ios/Pods` and run `$S run ios` once more.

@@ -6,8 +6,17 @@
 #   build <ios|android> Ignore the cache, build, and cache the result
 #   fingerprint <ios|android>
 #   metro-status        free | here <pid> | other <pid> <dir>
+#   device <ios|android> Print this worktree's device (UDID / serial), leasing one from simlock if needed
+#   release [ios|android] Give this worktree's simlock devices back
 #
 # Environment overrides (all optional):
+#   RNWT_DEVICES         auto (default: simlock when installed) | simlock | local
+#   RNWT_IOS_MODEL       simlock iOS model (default: simlock's default iPhone)
+#   RNWT_ANDROID_MODEL   simlock Android model (default: simlock's default phone)
+#   RNWT_LEASE_TTL       simlock lease length, renewed on every run (default: 4h)
+#   RNWT_LEASE_ARGS      Extra `simlock lease` arguments (e.g. "--mode full" or "--except photos,web")
+#   RNWT_SLIM            1 (default): slim devices this script starts with simslim (iOS) / avdslim (Android) when installed; 0 to skip
+#   RNWT_AVDSLIM_ARGS    `avdslim on` arguments (default: "--skip=location")
 #   RNWT_POST_SETUP      Shell command run after install in `setup` (e.g. codegen / compile steps)
 #   RNWT_COPY_FILES      Untracked files to copy from the main worktree (default: .env ios/.xcode.env.local android/local.properties)
 #   RNWT_EXTRA_PATHS     Extra repo paths that affect the native build (e.g. "packages")
@@ -119,30 +128,122 @@ cached_artifact() {
   [ -n "$hit" ] && echo "$hit"
 }
 
+use_simlock() {
+  case ${RNWT_DEVICES:-auto} in
+    simlock) command -v simlock >/dev/null 2>&1 || die "RNWT_DEVICES=simlock but simlock is not installed"; return 0 ;;
+    local) return 1 ;;
+    *) command -v simlock >/dev/null 2>&1 ;;
+  esac
+}
+
+json_get() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let v=JSON.parse(s);for(const k of process.argv[1].split("."))v=v?.[k];process.stdout.write(v==null?"":typeof v=="object"?JSON.stringify(v):String(v))})' "$1"; }
+
+# One simlock lease per worktree and platform, stored in the worktree's own git dir.
+lease_file() { echo "$(git -C "$HERE" rev-parse --absolute-git-dir)/rnwt-lease-$1.json"; }
+lease_agent() { echo "rnwt-$REPO_NAME-$(printf '%s' "$HERE" | shasum | cut -c1-8)-$1"; }
+
+# Sets DEVICE to the leased device address (iOS UDID / Android serial) and exports the lease environment.
+simlock_device() {
+  local platform=$1 file id leases model json
+  file=$(lease_file "$platform")
+  leases=$(simlock list --leases 2>/dev/null || echo '[]')
+  if [ -f "$file" ]; then
+    id=$(json_get lease.id <"$file" 2>/dev/null) || id=""
+    if [ -n "$id" ] && printf '%s' "$leases" | grep -q "\"$id\"" \
+      && simlock lease renew "$id" --ttl "${RNWT_LEASE_TTL:-4h}" >/dev/null 2>&1; then
+      export_lease_env "$file"
+      DEVICE=$(json_get device.address <"$file")
+      return 0
+    fi
+    rm -f "$file"
+  fi
+  # A lease left without its file (deleted git dir state) would block a new request.
+  id=$(printf '%s' "$leases" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const l=JSON.parse(s).find(x=>x.requesterId===process.argv[1]);process.stdout.write(l?l.id:"")})' "$(lease_agent "$platform")")
+  [ -z "$id" ] || simlock release "$id" >/dev/null 2>&1 || true
+  if [ "$platform" = ios ]; then model=${RNWT_IOS_MODEL:-}; else model=${RNWT_ANDROID_MODEL:-}; fi
+  log "leasing $platform device from simlock (first boot can take a few minutes)"
+  json=$(simlock lease --platform "$platform" ${model:+--device "$model"} --agent-id "$(lease_agent "$platform")" \
+    --detach --ttl "${RNWT_LEASE_TTL:-4h}" --label "$REPO_NAME:$(basename "$HERE")" ${RNWT_LEASE_ARGS:-}) || die "simlock lease failed"
+  printf '%s\n' "$json" >"$file"
+  export_lease_env "$file"
+  DEVICE=$(json_get device.address <"$file")
+  log "leased $(json_get device.spec.model <"$file") ($(json_get device.mode <"$file")) $DEVICE"
+  [ "$platform" = android ] && slim_android "$DEVICE"
+  return 0
+}
+
+# Guest-side slimming for a freshly started emulator (packages persist in the device's data).
+slim_android() {
+  [ "${RNWT_SLIM:-1}" = 1 ] && command -v avdslim >/dev/null 2>&1 || return 0
+  log "avdslim on $1 ${RNWT_AVDSLIM_ARGS:---skip=location}"
+  # shellcheck disable=SC2086
+  avdslim on "$1" ${RNWT_AVDSLIM_ARGS:---skip=location} >/dev/null 2>&1 || log "avdslim failed on $1; continuing"
+}
+
+export_lease_env() {
+  local port
+  if [ -n "$(json_get environment.SIMLOCK_IOS_DEVICE_SET <"$1")" ]; then
+    die "simlock leased a simulator outside Xcode's device set; run: simlock config set drivers.ios.deviceSet default && simlock daemon stop && simlock daemon start, then $0 release ios"
+  fi
+  port=$(json_get environment.ANDROID_ADB_SERVER_PORT <"$1")
+  if [ -n "$port" ]; then export ANDROID_ADB_SERVER_PORT=$port; fi
+}
+
+# DEVICE for this run: a simlock lease, or "" to use whatever is booted / the first available.
+DEVICE=""
+pick_device() {
+  DEVICE=""
+  if use_simlock; then simlock_device "$1"; fi
+  export RNWT_DEVICE=$DEVICE
+}
+
+cmd_release() {
+  local platform file id
+  for platform in ${1:-ios android}; do
+    file=$(lease_file "$platform")
+    [ -f "$file" ] || continue
+    id=$(json_get lease.id <"$file" 2>/dev/null) || id=""
+    simlock release "$id" >/dev/null 2>&1 || true
+    rm -f "$file"
+    log "released $platform lease $id"
+  done
+}
+
 ensure_simulator() {
   if ! xcrun simctl list devices booted | grep -q Booted; then
     local udid
     udid=$(xcrun simctl list devices available | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}') || die "no available iPhone simulator"
-    log "booting simulator $udid"
-    xcrun simctl boot "$udid"
+    if [ "${RNWT_SLIM:-1}" = 1 ] && command -v simslim >/dev/null 2>&1; then
+      log "booting simulator $udid slim (simslim)"
+      simslim on "$udid" >/dev/null 2>&1 || log "simslim failed; booting stock"
+      xcrun simctl bootstatus "$udid" -b >/dev/null
+    else
+      log "booting simulator $udid"
+      xcrun simctl boot "$udid"
+    fi
   fi
-  open "$(xcode-select -p)/Applications/Simulator.app" 2>/dev/null || open -a Simulator 2>/dev/null || true
+  open_simulator_app
 }
+
+open_simulator_app() { open "$(xcode-select -p)/Applications/Simulator.app" 2>/dev/null || open -a Simulator 2>/dev/null || true; }
 
 sdk_dir() { echo "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"; }
 
 ensure_android_device() {
+  local started_avd=""
   adb start-server >/dev/null
   if ! adb devices | sed 1d | grep -q 'device$'; then
     local emulator avd
     emulator="$(sdk_dir)/emulator/emulator"
     avd=$("$emulator" -list-avds | head -1)
     [ -n "$avd" ] || die "no connected device and no AVD"
+    started_avd=$avd
     log "starting emulator $avd"
     nohup "$emulator" -avd "$avd" >/dev/null 2>&1 &
     adb wait-for-device
   fi
   until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done
+  if [ -n "${started_avd:-}" ]; then slim_android "$(adb devices | awk 'NR>1 && $1 ~ /^emulator-/ {print $1; exit}')"; fi
 }
 
 apk_package() {
@@ -155,16 +256,18 @@ apk_package() {
 install_and_launch() {
   local platform=$1 art=$2 id
   if [ "$platform" = ios ]; then
-    ensure_simulator
+    local target=${DEVICE:-booted}
+    if [ -z "$DEVICE" ]; then ensure_simulator; else open_simulator_app; fi
     id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$art/Info.plist")
-    xcrun simctl install booted "$art"
-    xcrun simctl launch booted "$id"
+    xcrun simctl install "$target" "$art"
+    xcrun simctl launch "$target" "$id"
   else
-    ensure_android_device
+    local adbs=(adb)
+    if [ -n "$DEVICE" ]; then adbs=(adb -s "$DEVICE"); else ensure_android_device; fi
     id=$(apk_package "$art")
-    adb install -r "$art"
-    adb reverse tcp:"$METRO_PORT" tcp:"$METRO_PORT"
-    adb shell monkey -p "$id" -c android.intent.category.LAUNCHER 1 >/dev/null
+    "${adbs[@]}" install -r "$art"
+    "${adbs[@]}" reverse tcp:"$METRO_PORT" tcp:"$METRO_PORT"
+    "${adbs[@]}" shell monkey -p "$id" -c android.intent.category.LAUNCHER 1 >/dev/null
   fi
 }
 
@@ -187,9 +290,9 @@ native_build() {
   cd "$HERE"
   if [ "$platform" = ios ]; then
     ensure_pods
-    eval "${RNWT_IOS_CMD:-$PM run ios --no-packager}"
+    eval "${RNWT_IOS_CMD:-$PM run ios --no-packager${DEVICE:+ --udid $DEVICE}}"
   else
-    eval "${RNWT_ANDROID_CMD:-$PM run android --no-packager}"
+    eval "${RNWT_ANDROID_CMD:-$PM run android --no-packager${DEVICE:+ --deviceId $DEVICE}}"
   fi
   save_from "$HERE" "$platform" || log "build artifact not found; not cached"
 }
@@ -229,6 +332,7 @@ case ${1:-} in
   run)
     platform=${2:?platform}
     native_paths "$platform"
+    pick_device "$platform"
     if art=$(cached_artifact "$platform"); then
       log "cache hit: $art (skipping native build)"
       install_and_launch "$platform" "$art"
@@ -237,8 +341,10 @@ case ${1:-} in
       native_build "$platform"
     fi
     ;;
-  build) native_paths "${2:?platform}" && native_build "$2" ;;
+  build) native_paths "${2:?platform}"; pick_device "$2"; native_build "$2" ;;
+  device) native_paths "${2:?platform}"; pick_device "$2"; echo "${DEVICE:-local}" ;;
+  release) cmd_release "${2:-}" ;;
   fingerprint) fingerprint "$HERE" "${2:?platform}" ;;
   metro-status) cmd_metro_status ;;
-  *) sed -n '2,18p' "$0"; exit 1 ;;
+  *) sed -n '2,27p' "$0"; exit 1 ;;
 esac
