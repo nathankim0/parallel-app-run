@@ -1,0 +1,4 @@
+interface:
+  display_name: "Parallel App Run"
+  short_description: "Fast parallel mobile app runs across git worktrees"
+  default_prompt: "Use $parallel-app-run to build and run this app on the iOS simulator."

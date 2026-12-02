@@ -1,8 +1,8 @@
 {
-  "name": "rn-worktree-run",
+  "name": "parallel-app-run",
   "version": "0.2.0",
-  "description": "Fast React Native iOS/Android dev builds inside git worktrees: APFS-cloned dependencies, fingerprinted native build cache, shared ccache.",
+  "description": "Run a mobile app from many git worktrees at once, fast: React Native, Expo, Flutter, native Android and iOS. One simulator per worktree, fingerprinted debug build cache, APFS-cloned dependencies, shared ccache.",
   "author": { "name": "nathankim0" },
-  "repository": "https://github.com/nathankim0/rn-worktree-run",
+  "repository": "https://github.com/nathankim0/parallel-app-run",
   "license": "MIT"
 }

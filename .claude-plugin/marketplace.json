@@ -1,11 +1,17 @@
 {
-  "name": "rn-worktree-run",
-  "owner": { "name": "nathankim0" },
+  "name": "parallel-app-run",
+  "owner": {
+    "name": "nathankim0"
+  },
+  "metadata": {
+    "version": "0.2.0",
+    "description": "Run a mobile app from many git worktrees at once: React Native, Expo, Flutter, native Android and iOS."
+  },
   "plugins": [
     {
-      "name": "rn-worktree-run",
+      "name": "parallel-app-run",
       "source": "./",
-      "description": "Fast React Native iOS/Android dev builds inside git worktrees."
+      "description": "Run a mobile app from many git worktrees at once, fast."
     }
   ]
 }
