@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.0.0 (2026-12-02)
+
 ### Changed
 - Renamed from `rn-worktree-run` to `parallel-app-run`: skill, script (`scripts/parallel-app-run.sh`), plugin, and repository. Settings are now `PAR_*`; the old `RNWT_*` names keep working. The cache folder moves to `~/Library/Caches/parallel-app-run/<repo>` on first use, and existing simlock leases carry over.
 - Fingerprints now include the project type and any custom build command, so the first run after upgrading builds once.
