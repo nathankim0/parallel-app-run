@@ -1,0 +1,13 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install shellcheck
+      - run: shellcheck -S warning skills/parallel-app-run/scripts/parallel-app-run.sh tests/smoke.sh install.sh
+      - run: tests/smoke.sh
