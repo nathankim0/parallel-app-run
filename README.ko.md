@@ -83,15 +83,11 @@ git clone https://github.com/nathankim0/parallel-app-run ~/parallel-app-run
 brew install ccache                    # recommended
 ```
 
-`~/.claude/skills`와 `${CODEX_HOME:-~/.codex}/skills`에 스킬을 링크하고, 예전 이름 `rn-worktree-run`으로 남은 링크는 지웁니다. 에이전트를 다시 시작한 뒤 아무 worktree에서 "iOS로 앱 실행해"(또는 Android)라고 하면 됩니다. Codex에서는 `$parallel-app-run`으로 직접 부를 수도 있습니다.
+`~/.claude/skills`와 `${CODEX_HOME:-~/.codex}/skills`에 스킬을 링크합니다. 에이전트를 다시 시작한 뒤 아무 worktree에서 "iOS로 앱 실행해"(또는 Android)라고 하면 됩니다. Codex에서는 `$parallel-app-run`으로 직접 부를 수도 있습니다.
 
 ### Codex 스킬 설치기
 
 Codex 안에서 "`nathankim0/parallel-app-run`의 `skills/parallel-app-run` 경로에서 스킬 설치해"라고 하면 됩니다. 복사 방식이라 `git pull`로는 업데이트되지 않습니다.
-
-### rn-worktree-run에서 넘어올 때
-
-새로 받은 저장소에서 `install.sh`를 다시 실행하세요. `RNWT_*` 환경변수는 그대로 동작하고, 캐시 폴더는 처음 쓸 때 새 이름으로 옮겨지며, simlock lease도 이어집니다. fingerprint에 프로젝트 종류가 들어가도록 바뀌어서, 업그레이드 후 첫 실행은 한 번 빌드합니다.
 
 ## 사용법
 

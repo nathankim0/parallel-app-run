@@ -83,15 +83,11 @@ git clone https://github.com/nathankim0/parallel-app-run ~/parallel-app-run
 brew install ccache                    # recommended
 ```
 
-This links the skill into `~/.claude/skills` and `${CODEX_HOME:-~/.codex}/skills`, and removes a link left by the old name `rn-worktree-run`. Restart the agent, then ask it to "run the app on iOS" (or Android) in any worktree. In Codex you can also call it with `$parallel-app-run`.
+This links the skill into `~/.claude/skills` and `${CODEX_HOME:-~/.codex}/skills`. Restart the agent, then ask it to "run the app on iOS" (or Android) in any worktree. In Codex you can also call it with `$parallel-app-run`.
 
 ### Codex skill installer
 
 Inside Codex: "install the skill from `nathankim0/parallel-app-run` at path `skills/parallel-app-run`". This copies the skill, so it does not update with `git pull`.
-
-### Upgrading from rn-worktree-run
-
-Run `install.sh` again from the new clone. `RNWT_*` variables keep working, the cache folder moves to the new name on first use, and simlock leases carry over. The first run after the upgrade builds once, because fingerprints now include the project type.
 
 ## Usage
 
