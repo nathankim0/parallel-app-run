@@ -65,6 +65,7 @@ Set these environment variables when the defaults do not fit:
 
 ## Notes
 
+- If simlock is on PATH but fails to run (e.g. a mise/asdf shim in a repo that pins a Node version without simlock), the script stops instead of falling back to local devices. Install simlock independent of project Node versions (`mise use -g npm:simlock`) rather than wrapping it per session.
 - Without simlock (`RNWT_DEVICES=local`), iOS boots the first available iPhone simulator if none is booted and Android starts the first AVD if no device is connected.
 - Newly leased or started Android emulators get `avdslim on` (Google bloat packages disabled, location kept). If a test needs stock services, run `avdslim off <serial>` with `ANDROID_ADB_SERVER_PORT` from the lease.
 - simlock slim mode turns off iOS services such as Siri, Spotlight, iCloud, Photos and web. If a feature under test needs one, pass `RNWT_LEASE_ARGS="--except <name>"` (or `--mode full`) and `$S release` first so the next run leases a fresh device.

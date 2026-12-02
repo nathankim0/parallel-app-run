@@ -128,11 +128,19 @@ cached_artifact() {
   [ -n "$hit" ] && echo "$hit"
 }
 
+# A version manager can leave a simlock shim on PATH that fails inside a project pinning another Node
+# (mise: "No version is set for shim: simlock"). Treat that as installed but broken, never as absent:
+# falling back to local devices would drive simulators that other agents hold.
+simlock_runs() { simlock --version >/dev/null 2>&1; }
+simlock_broken() {
+  die "simlock is on PATH but does not run here ($(simlock --version 2>&1 | head -1)). Install it independent of the project's Node, e.g. \`mise use -g npm:simlock\`, or set RNWT_DEVICES=local"
+}
+
 use_simlock() {
   case ${RNWT_DEVICES:-auto} in
-    simlock) command -v simlock >/dev/null 2>&1 || die "RNWT_DEVICES=simlock but simlock is not installed"; return 0 ;;
+    simlock) command -v simlock >/dev/null 2>&1 || die "RNWT_DEVICES=simlock but simlock is not installed"; simlock_runs || simlock_broken; return 0 ;;
     local) return 1 ;;
-    *) command -v simlock >/dev/null 2>&1 ;;
+    *) command -v simlock >/dev/null 2>&1 || return 1; simlock_runs || simlock_broken; return 0 ;;
   esac
 }
 

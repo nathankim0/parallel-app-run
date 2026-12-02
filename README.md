@@ -17,7 +17,7 @@ Debug builds load JavaScript from Metro, so one native binary serves every workt
 When [simlock](https://github.com/callstackincubator/simlock) is installed, each worktree leases its own simulator / emulator instead of sharing whatever is booted, so parallel agents never install over each other. Recommended simlock settings for memory:
 
 ```bash
-npm i -g simlock
+npm i -g simlock                                    # with mise, use `mise use -g npm:simlock` so repos pinning another Node still find it
 simlock config set ios.defaultMode slim            # ~170 unused iOS services off: about 0.6 GB instead of 3 GB per simulator
 simlock config set drivers.ios.deviceSet default   # leased simulators show up in Simulator.app and Xcode
 simlock config set ios.simulator.headless false
