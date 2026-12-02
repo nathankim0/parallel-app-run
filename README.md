@@ -1,130 +1,188 @@
-# rn-worktree-run
+<p align="center">
+  <img src="assets/banner.jpg" alt="parallel-app-run banner" width="100%">
+</p>
 
-An agent skill for [Claude Code](https://claude.com/claude-code) and [Codex](https://github.com/openai/codex) that makes React Native dev builds fast inside **git worktrees** on macOS.
+<p align="center">
+  <b>English</b> · <a href="README.ko.md">한국어</a>
+</p>
 
-A fresh worktree usually means a fresh `yarn install`, a fresh `pod install`, and a full native compile in a new DerivedData / `.cxx` directory. That makes every new worktree take many minutes before the app shows up. This skill removes most of that work:
+# parallel-app-run
 
-| Step | Without | With rn-worktree-run |
+**Run your mobile app from many git worktrees at once, each on its own simulator, in seconds instead of minutes.**
+
+## What it is
+
+An agent skill for [Claude Code](https://claude.com/claude-code) and [Codex](https://github.com/openai/codex), backed by one Bash script. It builds and runs React Native (and Expo), Flutter, native Android and native iOS apps on macOS. It is made for parallel work: several agents, or you and an agent, each in a separate worktree.
+
+## Why it exists
+
+A fresh worktree means a fresh `yarn install`, a fresh `pod install`, a full native compile in a new build folder, and a fight over the one booted simulator. With several agents working in parallel, that is minutes per worktree and apps installing over each other. Most of that work repeats what another worktree already did. This skill does each piece once and reuses it.
+
+## What it does
+
+| Step | Without | With parallel-app-run |
 | --- | --- | --- |
-| `node_modules`, `.yarn/cache`, `ios/Pods` | download + link again | APFS copy-on-write clone from the main worktree (no extra disk space), then a near no-op install |
-| Native build when only JS/TS changed | full Xcode / Gradle build | **skipped**: the cached `.app` / `.apk` with the same native fingerprint is installed and launched |
-| Native build when native code changed | compile everything from scratch | `ccache` shared across worktrees (`CCACHE_BASEDIR`), plus Gradle's build cache |
+| Dependencies (`node_modules`, `.yarn/cache`, `ios/Pods`) | download and link again | APFS copy-on-write clone from the main worktree, then a near no-op install |
+| Native build when the binary's inputs did not change | full Xcode / Gradle build | **skipped**: the cached `.app` / `.apk` with the same fingerprint is installed and launched |
+| Native build when they did | compile everything | ccache shared across worktrees, Gradle build cache, only the device's ABI |
+| Devices | every worktree drives the booted simulator | with [simlock](https://github.com/callstackincubator/simlock), one slim simulator / emulator per worktree |
+| "Why is it slow?" | guesswork | `doctor` checks the setup, `stats` shows hit rate and times |
 
-Debug builds load JavaScript from Metro, so one native binary serves every worktree whose native inputs are identical.
+What the fingerprint covers depends on the project:
 
-### One light simulator per worktree (with simlock)
+| Project | Detected by | A cached build is reused when |
+| --- | --- | --- |
+| React Native, Expo | `react-native` or `expo` in `package.json` | native inputs match (`ios/` or `android/`, package files, lockfiles, patches, app config, `.env`). JS comes from Metro, so JS-only changes always hit. |
+| Flutter | `sdk: flutter` in `pubspec.yaml` | all app code matches (tests and docs excluded) |
+| Native Android / iOS | anything else with a Gradle or Xcode project | all code for that platform matches (docs excluded) |
 
-When [simlock](https://github.com/callstackincubator/simlock) is installed, each worktree leases its own simulator / emulator instead of sharing whatever is booted, so parallel agents never install over each other. Recommended simlock settings for memory:
+For Flutter and native apps the hit comes from worktrees on the same code: several agents starting from one commit, review and QA worktrees, switching back to a branch you already built.
 
-```bash
-npm i -g simlock                                    # with mise, use `mise use -g npm:simlock` so repos pinning another Node still find it
-simlock config set ios.defaultMode slim            # ~170 unused iOS services off: about 0.6 GB instead of 3 GB per simulator
-simlock config set drivers.ios.deviceSet default   # leased simulators show up in Simulator.app and Xcode
-simlock config set ios.simulator.headless false
-simlock config set warmPool.enabled false          # no spare devices booted "just in case"
-simlock config set android.emulator.gpu host       # Metal instead of CPU rendering
-simlock config set android.emulator.audio false
-simlock config set android.emulator.bootAnimation false
-simlock daemon stop && simlock daemon start
+## Example
+
+A React Native app (about 1,200 Gradle tasks), run twice in the same worktree on a leased emulator. Real output, trimmed:
+
+```text
+$ $S run android
+[parallel-app-run] leased Pixel 9 (full) emulator-5586
+[parallel-app-run] cache miss: building android for arm64-v8a
+[parallel-app-run] build: yarn run android --no-packager --deviceId emulator-5586
+BUILD SUCCESSFUL in 36s
+1219 actionable tasks: 128 executed, 3 from cache, 1088 up-to-date
+[parallel-app-run] cached: ~/Library/Caches/parallel-app-run/my-app/android-602347b4ed4374ac-arm64-v8a
+[parallel-app-run] miss android in 41s (exit 0)
+
+$ $S run android
+[parallel-app-run] cache hit: ~/Library/Caches/parallel-app-run/my-app/android-602347b4ed4374ac-arm64-v8a/app-dev-debug.apk (skipping native build)
+[parallel-app-run] hit android in 0s (exit 0)
 ```
 
-For Android, also install [avdslim](https://github.com/kdbhalala/avdslim) and wrap the emulator binary so every launch (simlock's and Android Studio's) gets `-memory 1536 -lowram`:
+The 41 s miss already had a warm Gradle cache; a cold build of the same app takes minutes. Every other worktree with the same native inputs gets the hit path, whatever its JS changes.
 
-```bash
-brew tap kdbhalala/avdslim https://github.com/kdbhalala/avdslim.git && brew install avdslim
-avdslim install-shim        # undo with: avdslim uninstall-shim
-```
+## Requirements
 
-The script then runs `avdslim on <serial> --skip=location` on each newly leased emulator. Measured on a Pixel 9 (API 36, google_apis): about 6.2 GB stock, about 4.0 GB with the shim and guest slimming.
-
-The lease lasts 4 hours and is renewed on every `run`. When it ends, simlock shuts the device down after 10 idle minutes and deletes it after an hour; `release` gives it back at once. Without simlock (or with `RNWT_DEVICES=local`) the script uses the booted simulator / first AVD as before; when it has to boot one itself, it slims it with [simslim](https://github.com/MobAI-App/simslim) (iOS) or avdslim (Android) if they are installed.
+- macOS on an APFS volume (for `cp -c`)
+- Xcode for iOS, the Android SDK for Android
+- Node for React Native, Flutter on `PATH` for Flutter
+- Recommended: `brew install ccache`, [simlock](https://github.com/callstackincubator/simlock) for one device per worktree, [simslim](https://github.com/MobAI-App/simslim) and [avdslim](https://github.com/kdbhalala/avdslim) for lighter devices
 
 ## Install
 
-### As a plugin
+### As a Claude Code plugin
 
 ```
-/plugin marketplace add nathankim0/rn-worktree-run
-/plugin install rn-worktree-run@rn-worktree-run
+/plugin marketplace add nathankim0/parallel-app-run
+/plugin install parallel-app-run@parallel-app-run
 ```
 
 ### As a personal skill for Claude Code and Codex (symlink, updates with `git pull`)
 
 ```bash
-git clone https://github.com/nathankim0/rn-worktree-run ~/rn-worktree-run
-~/rn-worktree-run/install.sh          # or: install.sh claude | install.sh codex
-brew install ccache                   # recommended
+git clone https://github.com/nathankim0/parallel-app-run ~/parallel-app-run
+~/parallel-app-run/install.sh          # or: install.sh claude | install.sh codex
+brew install ccache                    # recommended
 ```
 
-This links the skill into `~/.claude/skills` and `${CODEX_HOME:-~/.codex}/skills`. Restart the agent, then ask it to "run the app on iOS" (or Android) in any worktree of a React Native repo. In Codex you can also invoke it explicitly with `$rn-worktree-run`.
+This links the skill into `~/.claude/skills` and `${CODEX_HOME:-~/.codex}/skills`, and removes a link left by the old name `rn-worktree-run`. Restart the agent, then ask it to "run the app on iOS" (or Android) in any worktree. In Codex you can also call it with `$parallel-app-run`.
 
 ### Codex skill installer
 
-Inside Codex: "install the skill from `nathankim0/rn-worktree-run` at path `skills/rn-worktree-run`" (uses the built-in `skill-installer`). This copies the skill, so it does not update with `git pull`.
+Inside Codex: "install the skill from `nathankim0/parallel-app-run` at path `skills/parallel-app-run`". This copies the skill, so it does not update with `git pull`.
 
-### Project-specific settings
+### Upgrading from rn-worktree-run
 
-Keep per-project values (codegen commands, extra native paths) in your personal agent instructions rather than in the skill, e.g. `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`:
+Run `install.sh` again from the new clone. `RNWT_*` variables keep working, the cache folder moves to the new name on first use, and simlock leases carry over. The first run after the upgrade builds once, because fingerprints now include the project type.
 
-```markdown
-- In ~/my-app (and its worktrees), build/run with the rn-worktree-run skill using
-  RNWT_POST_SETUP="yarn codegen" and RNWT_EXTRA_PATHS="packages".
-```
+## Usage
 
-Codex runs commands in a sandbox; the script needs to write to Xcode DerivedData, simulators and `~/Library/Caches`, so approve the escalated commands when asked.
-
-## Usage without an agent
+Ask the agent to run the app. To use the script yourself:
 
 ```bash
-S=~/.claude/skills/rn-worktree-run/scripts/rn-worktree.sh
+S=~/.claude/skills/parallel-app-run/scripts/parallel-app-run.sh
 
-RNWT_POST_SETUP="yarn codegen" $S setup   # clone deps from main worktree, install, run your codegen
-$S metro-status                            # free | here <pid> | other <pid> <dir>
-yarn start                                 # in another terminal
-$S run ios                                 # cache hit: install + launch; miss: build with ccache, then cache
+$S setup                  # clone deps from the main worktree and install (PAR_POST_SETUP runs codegen)
+$S plan ios               # project type, fingerprint, cache hit or miss, build command; changes nothing
+$S run ios                # cache hit: install and launch; miss: build, launch, cache
 $S run android
-$S build ios                               # force a native rebuild
-$S device ios                              # this worktree's simulator UDID / emulator serial (leases one if needed)
-$S release                                 # give this worktree's simlock devices back
+$S build android          # ignore the cache and rebuild
+$S warm ios               # Flutter / native: build and cache without a device
+$S stats                  # hit rate, median times, ccache hits during builds, cache size
+$S doctor                 # check APFS, ccache, simlock, Gradle caches, Xcode
+$S metro-status           # React Native: free | here <pid> | other <pid> <dir>
+$S device ios             # this worktree's simulator UDID / emulator serial
+$S release                # give this worktree's simlock devices back
 ```
 
-## How the native fingerprint works
+Keep per-project values in your own agent instructions, not in the skill:
 
-The fingerprint is a hash of:
+```markdown
+- In ~/my-app (and its worktrees), run the app with the parallel-app-run skill using
+  PAR_POST_SETUP="yarn codegen" and PAR_EXTRA_PATHS="packages".
+```
 
-- tracked files under `ios/` (except `Podfile.lock`) or `android/`
-- `package.json`, lockfiles, `patches/`, `.yarn/patches/`, `app.json`, `app.config.*`, `react-native.config.js`, `Gemfile*`
-- paths listed in `RNWT_EXTRA_PATHS`
-- uncommitted changes and untracked files in those paths
-- `.env` (often baked into native builds by `react-native-config`)
-
-Artifacts are cached only when they are newer than every native input of the worktree that built them. The cache keeps the 6 most recent builds per platform in `~/Library/Caches/rn-worktree-run/<repo>`.
-
-## Configuration
+### Settings
 
 | Variable | Default |
 | --- | --- |
-| `RNWT_POST_SETUP` | none, a command run after install (codegen, compile steps) |
-| `RNWT_COPY_FILES` | `.env ios/.xcode.env.local android/local.properties` |
-| `RNWT_EXTRA_PATHS` | none, e.g. `packages` for local native modules |
-| `RNWT_IOS_CMD` | `<pm> run ios --no-packager` |
-| `RNWT_ANDROID_CMD` | `<pm> run android --no-packager` |
-| `RNWT_METRO_PORT` | `8081` |
-| `RNWT_CACHE_DIR` | `~/Library/Caches/rn-worktree-run/<repo>` |
-| `RNWT_DEVICES` | `auto` (simlock when installed), `simlock`, or `local` |
-| `RNWT_IOS_MODEL` / `RNWT_ANDROID_MODEL` | simlock's default iPhone / phone |
-| `RNWT_LEASE_TTL` | `4h` |
-| `RNWT_SLIM` | `1`, set `0` to skip simslim / avdslim |
-| `RNWT_AVDSLIM_ARGS` | `--skip=location` |
-| `RNWT_LEASE_ARGS` | none, extra `simlock lease` arguments, e.g. `--mode full` or `--except photos,web` when slim turns off a service the app needs |
+| `PAR_PROJECT` | detected: `react-native`, `flutter` or `native` |
+| `PAR_ANDROID_DIR` / `PAR_IOS_DIR` | `android/` and `ios/` when present, else the repo root |
+| `PAR_ANDROID_MODULE` | `app` (native Android) |
+| `PAR_IOS_SCHEME` | first scheme from `xcodebuild -list` (native iOS) |
+| `PAR_ANDROID_ABI` | `auto` builds only the device's ABI; `all` builds every ABI |
+| `PAR_IOS_CMD` / `PAR_ANDROID_CMD` | per project type; a custom command becomes part of the fingerprint |
+| `PAR_POST_SETUP` | none, a command run after install (codegen, compile steps) |
+| `PAR_COPY_FILES` | `.env .env.local local.properties ios/.xcode.env.local android/local.properties` |
+| `PAR_EXTRA_PATHS` | none, React Native paths that affect the native build, e.g. `packages` |
+| `PAR_METRO_PORT` | `8081` |
+| `PAR_CACHE_DIR` / `PAR_CACHE_KEEP` | `~/Library/Caches/parallel-app-run/<repo>` / `6` builds per platform |
+| `PAR_DEVICES` | `auto` (simlock when installed), `simlock`, or `local` |
+| `PAR_IOS_MODEL` / `PAR_ANDROID_MODEL` | simlock's default iPhone / phone |
+| `PAR_LEASE_TTL` | `4h`, renewed on every run |
+| `PAR_SLIM` | `1`, set `0` to skip simslim / avdslim |
+| `PAR_AVDSLIM_ARGS` | `--skip=location` |
+| `PAR_LEASE_ARGS` | none, extra `simlock lease` arguments such as `--mode full` |
 
-## Requirements and limits
+### Light devices with simlock
 
-- macOS with an APFS volume (for `cp -c`), Xcode and/or the Android SDK.
-- The `ios` / `android` npm scripts must build a debug variant (the defaults of the React Native CLI do).
-- Changes outside the fingerprint (ignored files, Xcode/NDK upgrades) need `build` to force a rebuild.
-- Cached iOS apps are simulator builds; physical devices are not handled.
-- With simlock, leased Android emulators sit on simlock's own adb server (`ANDROID_ADB_SERVER_PORT`, exported by the script). A custom `RNWT_IOS_CMD` / `RNWT_ANDROID_CMD` gets the device in `$RNWT_DEVICE`.
+Recommended simlock settings for memory:
+
+```bash
+npm i -g simlock                                    # with mise: mise use -g npm:simlock
+simlock config set ios.defaultMode slim            # about 0.6 GB instead of 3 GB per simulator
+simlock config set drivers.ios.deviceSet default   # leased simulators show up in Simulator.app and Xcode
+simlock config set warmPool.enabled false
+simlock config set android.emulator.gpu host
+simlock config set android.emulator.audio false
+simlock config set android.emulator.bootAnimation false
+simlock daemon stop && simlock daemon start
+brew tap kdbhalala/avdslim https://github.com/kdbhalala/avdslim.git && brew install avdslim
+avdslim install-shim                               # every emulator launch gets -memory 1536 -lowram
+```
+
+The lease lasts 4 hours and renews on every `run`. Without simlock (or with `PAR_DEVICES=local`) the script uses the booted simulator or the first AVD, and slims devices it boots itself.
+
+## Limits
+
+- Debug builds on simulators and emulators only. No release builds, no physical devices.
+- Inputs outside the fingerprint (ignored files, Xcode / NDK / Flutter upgrades) need `build` to force a rebuild.
+- React Native's `ios` / `android` scripts must build a debug variant (the CLI default).
+- `warm` does not support React Native, whose CLI installs while it builds.
+- Verified end to end on a real React Native app (Android and iOS: miss, then a hit in 0 to 1 s). Flutter and native project support is covered by the device-free tests in `tests/smoke.sh`; reports from real projects are welcome.
+
+## Repository layout
+
+```text
+skills/parallel-app-run/SKILL.md                    # instructions the agent follows
+skills/parallel-app-run/scripts/parallel-app-run.sh # the script
+skills/parallel-app-run/agents/openai.yaml          # Codex metadata
+tests/smoke.sh                                       # device-free tests
+install.sh                                           # symlink installer
+.claude-plugin/                                      # plugin and marketplace metadata
+```
+
+## Credits
+
+Device sharing by [simlock](https://github.com/callstackincubator/simlock). Lighter devices by [simslim](https://github.com/MobAI-App/simslim) and [avdslim](https://github.com/kdbhalala/avdslim). Compile sharing by [ccache](https://ccache.dev).
 
 ## License
 
